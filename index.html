@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>遗迹疾行 · 3D Runner</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#07130f;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;touch-action:none}
+#game{position:fixed;inset:0}canvas{display:block}
+#hud{position:fixed;top:env(safe-area-inset-top,12px);left:0;right:0;display:flex;justify-content:space-between;padding:14px 18px;pointer-events:none;text-shadow:0 2px 8px #000}
+.stat{font-weight:800;font-size:clamp(15px,4vw,22px)}#help{position:fixed;bottom:22px;left:0;right:0;text-align:center;font-size:13px;color:#e8f5e9;text-shadow:0 2px 6px #000;pointer-events:none}
+#overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(#03110a66,#020906c9);padding:24px}
+.panel{width:min(440px,100%);text-align:center;padding:30px 24px;border:1px solid #ffffff35;border-radius:24px;background:#10251ddd;backdrop-filter:blur(10px);box-shadow:0 20px 80px #0008}
+h1{font-size:clamp(32px,9vw,52px);margin:0 0 8px;letter-spacing:2px}p{line-height:1.65;color:#d7eadc;margin:10px 0 22px}
+button{border:0;border-radius:999px;background:linear-gradient(135deg,#c9f36a,#66d58b);color:#10200e;font-size:18px;font-weight:900;padding:14px 38px;box-shadow:0 8px 25px #5ccf7b55}
+.small{font-size:12px;color:#b6cbb9;margin-top:16px}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="hud"><div class="stat">🏆 <span id="score">0</span></div><div class="stat">🪙 <span id="coins">0</span></div><div class="stat">⚡ <span id="speed">1.0</span>x</div></div>
+<div id="help">← → 换道　↑ 跳跃　↓ 滑铲　·　手机可滑动屏幕操作</div>
+<div id="overlay"><div class="panel"><h1 id="title">遗迹疾行</h1><p id="message">穿越古老遗迹，躲开障碍，收集金币！<br>左右切换跑道，向上跳跃，向下滑铲。</p><button id="start">开始奔跑</button><div class="small">3D 无尽跑酷 · 手机 / 电脑均可玩</div></div></div>
+<script src="./vendor/three.min.js"></script>
+<script>
+(()=>{
+const host=document.getElementById('game'), overlay=document.getElementById('overlay');
+const scoreEl=document.getElementById('score'),coinsEl=document.getElementById('coins'),speedEl=document.getElementById('speed');
+let scene,camera,renderer,clock,player,ground,lanes=[],objects=[],decor=[],running=false,score=0,coins=0,speed=17,lane=0,jumpY=0,jumpV=0,slide=0,spawnT=0,coinT=0,worldZ=0,lastX=0,lastY=0;
+const mat=(color,roughness=.8)=>new THREE.MeshStandardMaterial({color,roughness});
+const mats={road:mat(0x343b32),edge:mat(0x9a8555),gold:mat(0xffd447,.35),stone:mat(0x77796d),red:mat(0x9c4934),leaf:mat(0x1c5735),wood:mat(0x68472b),white:mat(0xf2e6c8)};
+function box(w,h,d,m,x=0,y=0,z=0){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);scene.add(o);return o}
+function init(){
+ scene=new THREE.Scene();scene.background=new THREE.Color(0x8bc4bb);scene.fog=new THREE.Fog(0x8bc4bb,35,125);
+ camera=new THREE.PerspectiveCamera(62,innerWidth/innerHeight,.1,220);camera.position.set(0,5.2,10.5);camera.lookAt(0,1,-8);
+ renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;host.appendChild(renderer.domElement);
+ scene.add(new THREE.HemisphereLight(0xdff8ff,0x4b5837,2));
+ const sun=new THREE.DirectionalLight(0xfff0ce,2.3);sun.position.set(-8,16,8);sun.castShadow=true;scene.add(sun);
+ // track segments
+ for(let i=0;i<12;i++){let seg=new THREE.Group();seg.position.z=-i*12;scene.add(seg);
+  let r=new THREE.Mesh(new THREE.BoxGeometry(9,.25,12),mats.road);r.position.y=-.16;r.receiveShadow=true;seg.add(r);
+  for(let x of [-4.65,4.65]){let e=new THREE.Mesh(new THREE.BoxGeometry(.28,.3,12),mats.edge);e.position.set(x,-.05,0);seg.add(e)}
+  for(let x of [-1.5,1.5]){let line=new THREE.Mesh(new THREE.BoxGeometry(.055,.015,12),mat(0x9da58c));line.position.set(x,-.02,0);seg.add(line)}
+  lanes.push(seg);
+ }
+ // jungle trees and ruins, positioned outside track
+ for(let i=0;i<34;i++){let z=-i*5.2-5;for(let side of [-1,1]){
+  const x=side*(7+Math.random()*5), trunk=box(.45,2.8,.45,mats.wood,x,1.25,z);
+  const crown=new THREE.Mesh(new THREE.ConeGeometry(1.5,3.5,6),mats.leaf);crown.position.set(x,3.4,z);scene.add(crown);decor.push(trunk,crown);
+  if(i%5===0){let pillar=box(.65,3.7,.65,mats.stone,side*6.1,1.7,z-2);let cap=box(1.2,.35,1.1,mats.edge,side*6.1,3.7,z-2);decor.push(pillar,cap)}
+ }}
+ // distant temple silhouette
+ const temple= new THREE.Group();scene.add(temple);
+ for(let i=0;i<5;i++){let p=new THREE.Mesh(new THREE.BoxGeometry(1.1,5-i*.45,1.1),mats.stone);p.position.set(-15+i*1.4,2,-65);temple.add(p)}
+ const roof=new THREE.Mesh(new THREE.ConeGeometry(5,3,4),mats.edge);roof.position.set(-12,5,-65);temple.add(roof);
+ player=new THREE.Group();scene.add(player);
+ const body=new THREE.Mesh(new THREE.CapsuleGeometry(.38,.85,5,8),mat(0x2e8b65));body.position.y=1.05;body.castShadow=true;player.add(body);
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.3,16,12),mat(0xd9a47c));head.position.y=1.82;player.add(head);
+ const scarf=new THREE.Mesh(new THREE.BoxGeometry(.75,.16,.22),mat(0xd84b35));scarf.position.set(0,1.48,-.08);player.add(scarf);
+ for(let s of [-1,1]){let leg=new THREE.Mesh(new THREE.BoxGeometry(.2,.55,.23),mat(0x303d36));leg.position.set(s*.19,.3,0);player.add(leg)}
+ player.position.z=3;
+ clock=new THREE.Clock();window.addEventListener('resize',resize);animate();
+}
+function resize(){if(!renderer)return;camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)}
+function makeObstacle(type,l,z){
+ const g=new THREE.Group();g.position.set(l*3,0,z);g.userData={type,l};
+ if(type==='block'){let b=new THREE.Mesh(new THREE.BoxGeometry(1.65,1.55,1.1),mats.red);b.position.y=.78;b.castShadow=true;g.add(b);let top=new THREE.Mesh(new THREE.BoxGeometry(1.8,.18,1.2),mats.edge);top.position.y=1.6;g.add(top)}
+ else if(type==='jump'){let b=new THREE.Mesh(new THREE.BoxGeometry(1.9,.48,1),mats.wood);b.position.y=.24;b.castShadow=true;g.add(b)}
+ else {let b=new THREE.Mesh(new THREE.BoxGeometry(2.0,1.0,.28),mats.stone);b.position.y=2.05;g.add(b);let a=new THREE.Mesh(new THREE.BoxGeometry(2.2,.22,.5),mats.edge);a.position.y=1.48;g.add(a)}
+ scene.add(g);objects.push(g);
+}
+function makeCoin(l,z){let c=new THREE.Mesh(new THREE.TorusGeometry(.34,.12,8,18),mats.gold);c.position.set(l*3,1.35,z);c.userData.coin=true;scene.add(c);objects.push(c)}
+function spawn(){let l=Math.floor(Math.random()*3)-1;let types=['block','jump','slide'];makeObstacle(types[Math.floor(Math.random()*3)],l,-95);if(Math.random()<.85){let cl=Math.floor(Math.random()*3)-1;for(let i=0;i<5;i++)makeCoin(cl,-75-i*2.2)}}
+function reset(){objects.forEach(o=>scene.remove(o));objects=[];score=0;coins=0;speed=17;lane=0;jumpY=0;jumpV=0;slide=0;spawnT=.6;coinT=0;player.position.set(0,0,3);scoreEl.textContent='0';coinsEl.textContent='0';speedEl.textContent='1.0';running=true;overlay.classList.add('hidden');clock.getDelta()}
+function end(){running=false;document.getElementById('title').textContent='奔跑结束';document.getElementById('message').innerHTML=`本次得分：<b>${Math.floor(score)}</b><br>收集金币：<b>${coins}</b><br>再试一次，跑得更远！`;document.getElementById('start').textContent='重新开始';overlay.classList.remove('hidden')}
+function move(d){if(!running)return;lane=Math.max(-1,Math.min(1,lane+d))}
+function jump(){if(running&&jumpY<=.02&&slide<=0){jumpV=9.2}}
+function duck(){if(running&&jumpY<.2)slide=.75}
+function action(a){if(a==='left')move(-1);if(a==='right')move(1);if(a==='up')jump();if(a==='down')duck()}
+window.addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' '].includes(e.key))e.preventDefault();if(e.key==='ArrowLeft'||e.key==='a')action('left');if(e.key==='ArrowRight'||e.key==='d')action('right');if(e.key==='ArrowUp'||e.key==='w'||e.key===' ')action('up');if(e.key==='ArrowDown'||e.key==='s')action('down')});
+rendererTouch();
+function rendererTouch(){let el=host;el.addEventListener('touchstart',e=>{let t=e.changedTouches[0];lastX=t.clientX;lastY=t.clientY},{passive:true});el.addEventListener('touchend',e=>{let t=e.changedTouches[0],dx=t.clientX-lastX,dy=t.clientY-lastY;if(Math.max(Math.abs(dx),Math.abs(dy))<25)return;if(Math.abs(dx)>Math.abs(dy))action(dx>0?'right':'left');else action(dy<0?'up':'down')},{passive:true});}
+document.getElementById('start').onclick=reset;
+function animate(){requestAnimationFrame(animate);let dt=Math.min(clock.getDelta(),.04);if(running){
+ speed=Math.min(31,speed+dt*.18);score+=dt*speed*.7;spawnT-=dt;if(spawnT<=0){spawn();spawnT=Math.max(.72,1.45-(speed-17)*.035)+Math.random()*.35}
+ lanes.forEach(s=>{s.position.z+=speed*dt;if(s.position.z>12)s.position.z-=144});
+ decor.forEach(o=>{o.position.z+=speed*dt;if(o.position.z>18)o.position.z-=180});
+ jumpV-=22*dt;jumpY=Math.max(0,jumpY+jumpV*dt);if(jumpY===0)jumpV=0;slide=Math.max(0,slide-dt);
+ player.position.x+=(lane*3-player.position.x)*Math.min(1,dt*12);player.position.y=jumpY;player.rotation.z+=(lane*-.09-player.rotation.z)*dt*8;
+ player.scale.y=slide>0?.55:1;
+ objects.forEach(o=>{o.position.z+=speed*dt;if(o.userData.coin){o.rotation.y+=dt*5;if(o.position.z>2.5&&o.position.z<4.1&&Math.abs(o.position.x-player.position.x)<1.05&&Math.abs(o.position.y-(1.2+jumpY))<1.3){coins++;scene.remove(o);o.userData.gone=true}}
+ else if(!o.userData.hit&&o.position.z>2.2&&o.position.z<4.2&&Math.abs(o.position.x-player.position.x)<1.15){let t=o.userData.type,ok=t==='jump'?jumpY>1.05:t==='slide'?slide>0:jumpY>1.9;if(!ok){end()}else o.userData.hit=true}
+ });objects=objects.filter(o=>{if(o.userData.gone||o.position.z>12){scene.remove(o);return false}return true});
+ scoreEl.textContent=Math.floor(score);coinsEl.textContent=coins;speedEl.textContent=(speed/17).toFixed(1);
+ }
+ renderer.render(scene,camera)}
+init();
+})();
+</script>
+</body>
+</html>
