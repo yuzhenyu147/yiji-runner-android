@@ -1,0 +1,8 @@
+{
+  "appId": "com.yiji.runner",
+  "appName": "遗迹疾行",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
